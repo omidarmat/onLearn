@@ -2311,7 +2311,7 @@ fun reverseGeocodeLocation(location: LocationData): String {
 
 ### Displaying locations on map
 
-In order to add a map to your application you need several dependencies to be added to your app-level `build.gradle.kts` file:
+In order to display locations on map, you need to use a Geocoding service. In order to add a map to your application you need several dependencies to be added to your app-level `build.gradle.kts` file:
 
 ```java
 dependencies {
@@ -2323,3 +2323,20 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.7.4")
 }
 ```
+
+You also need to get your API key to be able to use Google Maps services. This is done via the Google Maps and Google developers platforms.
+
+> You should probably also restrict your API key to a specific origin (website, Android application, etc.) which is also done via the Google Maps platform. If you're going to restrict your API key to a specific Android application, you need to get your application's SHA-1 certificate key from `gradle signingreport` command output.
+
+You should then store your API key in a `meta-data` tag in your `AndroidManifest.xml` file under `application` tag:
+
+```xml
+<meta-data
+    android:name="com.google.android.geo.API_KEY"
+    android:value="API_KEY"
+/>
+```
+
+This makes the API key accessible throughout your app while development.
+
+> Generally, you don't need an API key for just displaying a map and putting markers and routes on it. But for services like Geocoding, etc. you need to have an API key to be able to use the service.
