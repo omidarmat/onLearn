@@ -2289,6 +2289,13 @@ class MainActivity : ComponentActivity() {
 
 ### Converting location to address
 
+There seem to be basically two ways to do this, but there are some differences between them:
+
+1. Using the Android API for geo-coding
+2. Using Google API services for geo-coding
+
+#### Android API for geo-coding
+
 In order to convert a location (lat, lng) to a readable address you can use the `Geocoder` from `android.location.Geocoder`. Let's add another method to the `LocationUtils` class:
 
 ```java
@@ -2308,6 +2315,77 @@ fun reverseGeocodeLocation(location: LocationData): String {
 ```
 
 > Notice that `getFromLocation` method on `geocoder` is deprecated but it works for now. Refer to Android documents for updates.
+
+#### Google API service for geo-coding
+
+To use Google API services for geo-coding, you should have an API key and calling the related API endpoint and define a `GeocodingApiService` for it.
+
+```java
+import retrofit2.http.GET;
+import retrofit2.http.Query;
+
+data class GeocodingResponse(
+    val results: List<GeocodingResult>,
+    val status: String
+)
+
+interface GeocodingApiService {
+    @GET("maps/api/geocode/json")
+    suspend fun getAddressFromCoordinates(
+        @Query("latlng") latlng: String,
+        @Query("key") apiKey: String
+    ): GeocodingResponse
+}
+```
+
+Then let's create a Retrofit client to make the API calling process more maintainable:
+
+```java
+object RetrofitClient {
+    private const val BASE_URL = "https://maps.googleapis.com/"
+
+    fun create(): GeocodingApiService {
+        val retrofit = Retrofit
+            .Builder()
+            .baseUrl(BASE_URL)
+            .addConverterFactor(GsonConverterFactory.create())
+            .build()
+
+        return retrofit.create(GeocodingApiService::class.java)
+    }
+}
+```
+
+You would then call this `create` function in your view model.
+
+```java
+class LocationViewModel: ViewModel() {
+    private val _location = mutableStateOf<LocationData?>(null)
+    val location: State<LocationData?> = _location
+
+    private val _address = mutableStateOf(listOf<GeocodingResult>())
+    val address: State<List<GeocodingResult>> = _address
+
+    fun updateLocation(newLocation: LocationData) {
+        _location.value = newLocation
+    }
+
+    fun fetchAddress(latlng: String) {
+        try {
+            viewModelScope.launch {
+                val result = RetrofitClient.create().getAddressFromCoordinates(
+                    latlng,
+                    "API_KEY_VALUE"
+                )
+
+                _address.value = result.results
+            }
+        } catch(err: Exception) {
+            Log.d("res1", "${e.cause} - ${e.message}")
+        }
+    }
+}
+```
 
 ### Displaying locations on map
 
@@ -2333,10 +2411,65 @@ You should then store your API key in a `meta-data` tag in your `AndroidManifest
 ```xml
 <meta-data
     android:name="com.google.android.geo.API_KEY"
-    android:value="API_KEY"
+    android:value="API_KEY_VALUE"
 />
 ```
 
 This makes the API key accessible throughout your app while development.
 
 > Generally, you don't need an API key for just displaying a map and putting markers and routes on it. But for services like Geocoding, etc. you need to have an API key to be able to use the service.
+
+Now in order to render a map composable in your app, you need to use `GoogleMap` composable:
+
+```java
+import com.google.maps.android.compose.GoogleMap;
+
+GoogleMap(
+    modifier = Modifier.weight(1f).padding(top=16.dp),
+    cameraPositionState = cameraPositionState,
+    onMapClick = {
+        userLocation.value = it
+    }
+) {}
+```
+
+As an example, let's implement it in an imaginary app where the user can tap on the map to select a location and set it in a variable:
+
+```java
+@Composable
+fun locationSelectionScreen(
+    location: LocationData, // this would be the default location provided to this composable, which is the user's actual location
+    onLocationSelected: (LocationData) -> Unit
+) {
+    val userLocation = remember {
+        mutableStateOf(LatLng(location.latitude, location.longitude))
+    }
+
+    var cameraPositionState = rememberCameraPositionState {
+        position = cameraPosition.fromLatLngZoom(userLocation.value, 10f)
+    }
+
+    GoogleMap(
+        modifier = Modifier.weight(1f).padding(top=16.dp),
+        cameraPositionState = cameraPositionState,
+        onMapClick = {
+            userLocation.value = it
+        }
+    ) {
+        Marker(state = MarkerState(position = userLocation.value))
+    }
+
+    var newLocation: LocationData
+
+    Button(
+        onClick = {
+            newLocation = LocationData(userLocation.latitude, userLocation.longitude)
+            onLocationSelected(newLocation)
+        }
+    ) {
+        Text("Set Location")
+    }
+}
+```
+
+Then to ask the user for location permissions and actually get user's location you need the code from previous sections (`LocationUtils`). Make sure you also add `implementation`s to your app-level `build.gradle.kts` file.
