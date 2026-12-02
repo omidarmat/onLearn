@@ -2473,3 +2473,369 @@ fun locationSelectionScreen(
 ```
 
 Then to ask the user for location permissions and actually get user's location you need the code from previous sections (`LocationUtils`). Make sure you also add `implementation`s to your app-level `build.gradle.kts` file.
+
+# Storing data
+
+There are several ways to store data locally on an Android device. Here is a list of possible options:
+
+1. Shared preferences: Shared preferences is a simple key-value storage system that allows you to save small amounts of primitive data (string, integer, booleans) in a file on the device. You can use shared pereferences to store user preferences, application settings, or any other small piece of data you need to make persistent.
+2. Internal storage: Internal storage is a file system specific to you app and accessible only by your app. You can use internal storage to save private files of your app, which should not be accessible to other apps or to the user.
+3. External storage: External storage refers to storage that is not internal to the device, such as an SD card or USB storage. You can use external storage to save files intended to be shared with other apps or users.
+4. SQLite and Room: These are options you can use to save structured data with a chance of later manipulations. Room is a library that makes it easy to work with SQLite; something like an ORM.
+
+## Room database
+
+The room database is an Android library that makes it easier to work with SQLite database. It provides an abstract layer over SQLite, allowing you to interact with the database using the Data Access Objects (DAO). Room provides you with several features that makes it easy to integrate SQLite with your app.
+
+- `@Entity`
+- `@Dao`
+  - `@Insert`
+  - `@Query`
+  - `@Update`
+  - `@Delete`
+- `@Database`
+
+To be able to use Room database in your project you need to add this plugin:
+
+```java
+plugins {
+    id("kotlin-kapt")
+}
+```
+
+And also add it to your implementations:
+
+```java
+def room = "2.4.3"
+
+implementation("androidx.room:room-runtime:$room")
+implementation("androidx.room:room-ktx:$room")
+kapt("androidx.room:room-compiler:$room")
+```
+
+## Example app with database
+
+Imagine there is a wishlist app and you need to store wishes into the database with this data class:
+
+```java
+// data/Wish.kt
+data class Wish(
+    val id: Long = 0L,
+    val title: String = "",
+    val description: String = ""
+)
+```
+
+You basically need to convert it to a database entity along with table column definitions.
+
+### The entity
+
+```java
+import androidx.room.Entity;
+
+@Entity(tableName = "wish-table")
+data class Wish(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+
+    @ColumnInfo(name = "wish-title")
+    val title: String = "",
+
+    @ColumnInfo(name = "wish-desc")
+    val description: String = ""
+)
+```
+
+Now this entity can be used to create the DAO.
+
+### The Data Access Object
+
+```java
+// data/WishDao.kt
+
+import androidx.room.Dao;
+import androidx.room.Insert;
+import kotlinx.coroutines.flow.Flow;
+
+@Dao
+abstract class WishDao {
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    abstract suspend fun addWish(wishEntity: Wish)
+
+    @Query("Select * from `wish-table`")
+    abstract fun getAllWishes(): Flow<List<Wish>>
+
+    @Update()
+    abstract suspend fun updateWish(wishEntity: Wish)
+
+    @Delete()
+    abstract suspend fun deleteWish(wishEntity: Wish)
+
+    @Query("Select * from `wish-table` where id=:id")
+    abstract fun getWishById(id: Long): Flow<Wish>
+}
+```
+
+> Remember that an abstract class is a class that has methods that don't need implementation.
+
+Notice the return type of `getAllWishes` function is of type Flow. Flow is a part of the Kotlin coroutines library and is designed to provide a simple and efficient way to handle asynchronous data streams in a reactive way. It works well with Room to fetch and emit updates during data manipulation.
+
+> Make sure you mark Create, Update and Delete operations with `suspend`. You don't need to do it for Read operations since they are already implemented in a way to use `Flow` system.
+
+### The database iteself
+
+Let's now create the actual database itself for the app. To create the database, you basically need to create a database class. This must be an abstract class extending the `RoomDatabase`, and should be annotated with the `@Database` keyword. In this class you will also define the table, the DAOs and database versions.
+
+```java
+// Database.kt
+
+@Database(
+    entities = [Wish::class],
+    version = 1,
+    // Database version is needed for situations where database is already working and you decide to add/remove/change some columns in some tables.
+    exportSchema = false
+)
+abstact class WishDatabase: RoomDatabase() {
+    abstract fun wishDao(): WishDao
+}
+```
+
+## The repository
+
+You then need to set up your wish repository. This lets you keep the DAO class away from the presentation layers and only access its methods through the repository. So the repository uses DAOs to make queries to the database on behalf of the view model. In other words, the repository is a bridge between DAO and view model. This separation of concerns ensures that the view model does not need to worry about the origin of the data, be it from the room database, a web service, or any other data source.
+
+```java
+// Repository.kt
+
+class Repository(private val wishDao: WishDao) {
+    suspend fun addWish(wish: Wish) {
+        wishDao.addWish(wish)
+    }
+
+    fun getAllWishes: Flow<List<Wish>> = wishDao.getAllWishes()
+
+    fun getWishById(id: Long): Flow<Wish> {
+        return wishDao.getWishById(id)
+    }
+
+    suspend fun updateWish(wish: Wish) {
+        wishDao.updateWish(wish)
+    }
+
+    suspend fun deleteWish(wish: Wish) {
+        wishDao.deleteWish(wish)
+    }
+}
+```
+
+### The view model
+
+Then you need to implement a view model that has access to the repository as a dependency:
+
+```java
+class WishViewModel(
+    private val wishRepository: WishRepository
+): ViewModel() {
+    var wishTitleState by mutableStateOf("")
+    var wishDescription by mutableStateOf("")
+
+    fun onWishTitleChanged(newString: String) {
+        wishTitleState = newString
+    }
+
+    fun onWishDescriptionChanged(newString: String) {
+        wishDescription = newString
+    }
+
+    lateinit var getAllWishes: Flow<List<Wish>>
+
+    init {
+        viewModelScope.launch {
+            getAllWishes = wishRepository.getWishes()
+            // This initializes the `getAllWishes` lateinit variable
+        }
+    }
+
+    fun addWish(wish: Wish) {
+        viewModelScope.launch(Dispatchers.IO) {
+            wishRepository.addWish(wish)
+        }
+    }
+
+    fun getWishById(id: Long): Flow<Wish> {
+        return wishRepository.getWishById(id)
+    }
+
+    fun updateWith(wish: Wish) {
+        viewModelScope.launch(Dispatchers.IO) {
+            wishRepository.updateWish(wish)
+        }
+    }
+
+    fun deleteWish(wish: Wish) {
+        viewModelScope.launch(Dispatchers.IO) {
+            wishRepository.deleteWish(wish)
+        }
+    }
+}
+```
+
+The `lateinit` keyword marks the variable as a promise that you make to the Kotlin compiler that the variable will be initialized before you call any operations on it. It basically means that when you want to use a variable, the variable needs to exist. Now when this variable that you're trying to access, takes some time to be created and become available (like stuff that runs with a coroutine asynchronously), you need to mark it with `lateinit` to make sure you initialize it before you try to access it. (Something similar to JavaScript `const`!)
+
+There are some limitations in using `lateinit` variables:
+
+1. These variables can only be used with mutable properties (`var`), you cannot use `val` with them.
+2. These variables cannot be used with primitive types. That is mainly because an asynchronous task that tries to acquire some data, almost always returns with an object or any non-primitive data type.
+
+> Use `lateinit` when you are sure about the initialization and you want to avoid null checks every time you access the property.
+
+So to wrap it up, notice that when a variable the is going to be of type `Flow`, Kotlin actually forces you to mark the variable with `lateinit`.
+
+Notice that we are optimizing the `viewModelScope.launch` with a dispatcher. Dispatchers in Kotlin coroutines are responsible for deciding what thread or threads the coroutine will run on. There are several types of dispatchers, each designed for different kinds of operations and workloads. In this case, you use `Dispatchers.IO`. This is a predefined dispatcher in Kotlin that is optimized for input/output related operations; operations that can block the thread they are running on, without consuming a lot of CPU. Such operations include reading and writing to files, database operations, and network calls which often require waiting for the data to be read or wirtten, and during this time the thread is mostly idle. It maintains a shared pool of threads that can grow or shrink according to the demand.
+
+Now let's initialize the database.
+
+### Database initialization setup
+
+This is where you need a graph.
+
+```java
+// Graph.kt
+object Graph {
+    lateinit var database: WishDatabase
+
+    val repository by lazy {
+        Repository(wishDao = database.wishDao())
+    }
+
+    // This method is used to provide the necessary context for initializing the WishDatabase.
+    fun provide(context: Context) {
+        database = Room.databaseBuilder(
+            context,
+            WishDatabase::class.java,
+            "wishlist.db"
+        ).build()
+    }
+}
+```
+
+This `Graph` object is a simple example of a dependency injection setup in Kotlin. The `object Graph` expression above, declares a **singleton** named Graph. So in Kotlin, `object` is used to declare a singleton. This Graph object is being used as a **service locator** or a **dependency container** that will provide the dependencies (repositor and database) to the rest of the app.
+
+In this singleton, `lateinit var` is used to declare a non-nullable property called `database` of type `WishDatabase` promised to be initialized before being accessed. So the `lateinit` keyword is useful when an instance needs to be initialized through dependency injection or a setup method that is not a constructor.
+
+The `provide` function passes an android context object as parameter to the `databaseBuilder()` method to build an instance of the database and assign it to the `database` variable in this singleton.
+
+> Notice that `by lazy` expression makes it so that the variable is only initialized once it is needed. It is a measure to handle application efficiency.
+
+### The application class
+
+The database initializer needs to be called from a global context that will trigger its creation at the launch of the application. In Android, we have the `Application` class that is useful for initializing any global state that needs to be available throughout the app. This class is instantiated before any other class when the process of an application is created. To use the Application class, you are required to subclass it by creating a new class and extending it:
+
+```java
+// WishListApp
+class WishListApp: Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Graph.provide(this) // this refers to the application context
+    }
+}
+```
+
+You then need to make sure the project is aware of the Application class. To do this, you should register it within the Android manifest.
+
+```xml
+<application
+    android:name=".WishListApp"
+    /* other properties */
+/>
+```
+
+### Back to view model
+
+The `WishViewModel` view model requires a `wishRepository` as dependency, but it is not provided with one currently. let's add it:
+
+```java
+class WishViewModel(
+    private val wishRepository: WishRepository = Graph.wishRepository
+): ViewModel() {
+    // code from before
+}
+```
+
+Now you should be able to work with the database and persist data in it.
+
+### Working with the database
+
+With the setup that you have implemented up to this point, you would now generally want to interact with the database from a composable of your app. Take this exmple:
+
+```java
+@Composable
+fun AddEditDetailView(
+    id: Long,
+    viewModel: WishViewModel,
+    navController: NavController
+) {
+    // A feedback message that will be displayed once a wish is created.
+    val snackMessage = remember {
+        mutableStateOf("")
+    }
+
+    val scope = rememberCoroutineScope()
+    // This is required because we want to do asynchronous tasks inside this view. This enables you to call suspend functions in this view.
+
+    val scaffoldState = rememberScaffoldState()
+    // Scaffold contains a bunch of details about how the UI is going to look like. To make sure that everything is in order and the UI is updated once something changes, you need a scaffold state.
+
+    Scaffold(
+        topBar = {
+            AppBarView(
+                title = if(id != 0L) stringResource(id = "Update wish") else stringResource(id = "Add wish")
+            ) {
+                navController.navigateUp()
+            }
+        },
+        scaffoldState = scaffoldState
+    ) {
+        Button(
+        onClick = {
+            if(
+                viewModel.wishTitleState.isNotEmpty()
+                &&
+                viewModel.wishDescriptionState.isNotEmpty()
+            ) {
+                if(id != 0L) {
+                    // Todo update wish
+
+                } else {
+                    // Add wish
+                    viewModel.addWish(
+                        Wish(
+                            title = viewModel.wishTitleState.trim(),
+                            description = viewModel.wishDescriptionState.trim()
+                        )
+                    )
+
+                    snackMessage.value = "Wish has been created."
+
+                }
+            } else {
+                // Enter fields for wish to be created
+                snackMessage.value = "Enter fields for wish to be created"
+            }
+
+            scope.launch {
+                scaffoldState.snackbarHostState.showSnackbar(snackMessage.value)
+                navController.navigateUp()
+            }
+        }
+    ) {
+        Text("Add wish")
+    }
+
+    }
+
+
+
+
+}
+```
