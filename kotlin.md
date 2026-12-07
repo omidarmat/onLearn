@@ -2833,9 +2833,42 @@ fun AddEditDetailView(
     }
 
     }
+}
+```
 
+For another aspect of working with the database you can now read data from it and load into your views. For example, in order to load a list of wishes from the database:
 
+```java
+// HomeView.kt
+@Composable
+fun HomeView(
+    navController: NavController,
+    viewModel: WishViewModel
+) {
+    val context = LocalContext.current
+    Scaffold(
+        topBar = {
+            AppBarView(title = "WhishList", {
+                Toast.makeText(context, "Button Clicked", Toast.LENGTH_LONG)
+            })
+        },
+        floatingActionButton = {
+            FloatingActionButton() {}
+        }
+        onClick = {}
+    ) {
+        val wishlist = viewModel.getAllWishes.collectAsState(initial = litsOf())
 
-
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(it)
+        ) {
+            items(wishlist.value) {
+                wish -> WishItem(wish = wish) {
+                    val id = wish.id
+                    navController.navigate(Screen.AddScreen.route + "/$id")
+                }
+            }
+        }
+    }
 }
 ```
