@@ -78,6 +78,13 @@
   - [**Reset and re-apply migrations**](#reset-and-re-apply-migrations)
     - [Backup Postrgesql data](#backup-postrgesql-data)
     - [Restore Postgresql backup](#restore-postgresql-backup)
+- [Useful Postgresql commands](#useful-postgresql-commands)
+  - [List created databases](#list-created-databases)
+  - [List created tables](#list-created-tables)
+  - [List created database users](#list-created-database-users)
+  - [Creating a database](#creating-a-database)
+  - [Creating a table](#creating-a-table)
+  - [Creating a new user and set privileges](#creating-a-new-user-and-set-privileges)
 
 # **Concepts**
 
@@ -1516,4 +1523,63 @@ docker compose -f docker-compose.yaml up --build
 # 5. Restore data
 docker compose -f docker-compose.yaml exec -T gibidoo-db \
   psql -U postgres -d gibidoo-db < backup_20260622_143022.sql
+```
+
+# Useful Postgresql commands
+
+In the postgres command-line interface, there are several useful commands to learn.
+
+## List created databases
+
+```
+\l
+```
+
+## List created tables
+
+```
+\dt
+```
+
+## List created database users
+
+```
+\du
+```
+
+## Creating a database
+
+```sql
+CREATE DATABASE blog_db;
+```
+
+## Creating a table
+
+```sql
+CREATE TABLE posts (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    title VARCHAR(255) NOT NULL,
+    content TEXT NOT NULL,
+    published BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+## Creating a new user and set privileges
+
+```sql
+CREATE USER blog_app WITH PASSWORD 'your-password';
+
+GRANT CONNECT ON DATABASE blog_db TO blog_app;
+
+GRANT USAGE ON SCHEMA public TO blog_app;
+
+GRANT SELECT, INSERT, UPDATE, DELETE
+ON ALL TABLES IN SCHEMA public
+TO blog_app;
+
+GRANT USAGE, SELECT
+ON ALL SEQUENCES IN SCHEMA public
+TO blog_app;
 ```

@@ -14,6 +14,7 @@
     - [Stopping and restarting containers](#stopping-and-restarting-containers)
     - [Attached and detached containers](#attached-and-detached-containers)
     - [Entering interactive mode](#entering-interactive-mode)
+    - [Executing commands inside a conatainer](#executing-commands-inside-a-conatainer)
     - [Deleting images and containers](#deleting-images-and-containers)
       - [Removing stopped containers automatically](#removing-stopped-containers-automatically)
   - [A look behind the scenes: inspecting images](#a-look-behind-the-scenes-inspecting-images)
@@ -573,6 +574,19 @@ docker start -ai <container-name>
 ```
 
 This will run the container in the correct interactive and attached mode. This example makes it clear that the attached mode is not just needed for projects where we need to listen to container's outputs, but it is essentially necessary for applications that need to establish interactions through a terminal session. Docker is not just about web servers, web applications and long-running processes. Docker is also about Dockerizing simple utility applications, which needs inputs and produces some outputs.
+
+### Executing commands inside a conatainer
+
+Imagine you are running a PostgreSQL instance using docker compose, and now you want to connect to that container and run some SQL commands. You would have to use `docker exec` command in order to be able to execute any given command in a given container. For this example, this is the way to go:
+
+```
+docker exec -it <container-name> psql -U postgres
+```
+
+Notice that:
+
+- `-it` will get you an interactive terminal
+- `psql -U postgres` is the command that you would want to execute in the container so as to give you access to postgresql command line interface. `postgres` is the PotsgreSQL super user username.
 
 ### Deleting images and containers
 
