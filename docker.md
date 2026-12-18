@@ -115,6 +115,23 @@
     - [Another Option: Use a Different Base Image](#another-option-use-a-different-base-image)
   - [Entryfile problem](#entryfile-problem)
   - [Getting into a container with terminal](#getting-into-a-container-with-terminal)
+- [Docker Swarm](#docker-swarm)
+  - [**1. The problem Docker Swarm solves**](#1-the-problem-docker-swarm-solves)
+  - [**2. What is container orchestration?**](#2-what-is-container-orchestration)
+  - [**3. How Docker Swarm works**](#3-how-docker-swarm-works)
+    - [**Manager nodes**](#manager-nodes)
+    - [**Worker nodes**](#worker-nodes)
+  - [**4. Important Docker Swarm concepts**](#4-important-docker-swarm-concepts)
+  - [**5. Let's actually use Docker Swarm**](#5-lets-actually-use-docker-swarm)
+    - [**Step 1: Initialize a Swarm**](#step-1-initialize-a-swarm)
+    - [**Step 2: Create a service**](#step-2-create-a-service)
+    - [**Step 3: Inspect the service**](#step-3-inspect-the-service)
+    - [**Step 4: Scale the service**](#step-4-scale-the-service)
+    - [**Step 5: Update the service**](#step-5-update-the-service)
+    - [**Step 6: Remove the service**](#step-6-remove-the-service)
+  - [**6. Docker Swarm vs Docker Compose**](#6-docker-swarm-vs-docker-compose)
+  - [**7. Docker Swarm vs Kubernetes**](#7-docker-swarm-vs-kubernetes)
+  - [**8. When should you learn Docker Swarm?**](#8-when-should-you-learn-docker-swarm)
 
 # What is Docker?
 
@@ -3016,3 +3033,363 @@ Notes:
 - To find service names: `docker compose ps`
 
 Alternatively, with plain Docker: `docker exec -it <container-name> bash`.
+
+# Docker Swarm
+
+**Docker Swarm is Docker's built-in container orchestration solution.** It allows you to manage multiple Docker hosts as a single cluster and deploy, scale, distribute, and maintain containers across those machines.
+
+Think of it as a way to move from running Docker containers on one server to managing containerized applications across multiple servers.
+
+Let's break it down from a software engineering perspective.
+
+## **1. The problem Docker Swarm solves**
+
+Suppose you've developed a REST API using Go, Gin, and PostgreSQL.
+
+You have a Docker Compose configuration:
+
+```
+services:
+  api:
+    build: .
+    ports:
+      - "8080:8080"
+
+  db:
+    image: postgres:18
+    volumes:
+      - postgres_data:/var/lib/postgresql
+
+volumes:
+  postgres_data:
+```
+
+You deploy this application to a VPS.
+
+Everything works fine.
+
+But imagine your application becomes popular, and one server is no longer sufficient. You want to:
+
+- Run multiple instances of your API.
+- Distribute incoming requests between those instances.
+- Automatically restart containers if they crash.
+- Deploy new versions without significant downtime.
+- Run containers across multiple physical or virtual machines.
+
+Docker Engine and Docker Compose alone don't provide a complete solution for managing this distributed environment.
+
+This is where container orchestration comes in.
+
+## **2. What is container orchestration?**
+
+Container orchestration is the automated management of containers across one or more machines.
+
+An orchestration system typically handles:
+
+| Responsibility    | Description                                                    |
+| ----------------- | -------------------------------------------------------------- |
+| Scheduling        | Decides which machine should run a container.                  |
+| Scaling           | Increases or decreases the number of running instances.        |
+| Load balancing    | Distributes incoming requests across instances.                |
+| Self-healing      | Restarts failed containers or replaces unhealthy instances.    |
+| Service discovery | Allows containers to find and communicate with other services. |
+| Rolling updates   | Deploys new versions gradually.                                |
+| Desired state     | Continuously tries to maintain the configuration you declared. |
+
+Docker Swarm provides these capabilities.
+
+## **3. How Docker Swarm works**
+
+Docker Swarm turns multiple Docker hosts into a cluster.
+
+[Automating & scaling application infrastructure with Docker Swarm and AWS | by Aalok Trivedi | Medium](https://images.openai.com/static-rsc-4/Gz06BJViIOE-Fo4kd96mMXAWOwbaxoeVKeBSNhdYjiNBrzO25yj0z4fLl-oWJeeAlkZHESAWi2TNLdTwENpF_WdC04PSvk-sPWyXyPMoO65mImkd2VuHYTfYeTHWSyVdjDnc66FoCaIKZuQb9PnWcDMu0c0aP_bnb-zN5KqOPFc?purpose=inline)
+
+[medium.com](https://medium.com/%40aaloktrivedi/automating-scaling-application-infrastructure-with-docker-swarm-and-aws-197e7cb326f9?utm_source=chatgpt.com)
+
+There are two primary types of nodes:
+
+### **Manager nodes**
+
+Manager nodes control the cluster.
+
+Their responsibilities include:
+
+- Managing the cluster's state.
+- Scheduling workloads.
+- Managing services.
+- Maintaining cluster membership.
+- Assigning tasks to worker nodes.
+
+A manager can also run application containers.
+
+### **Worker nodes**
+
+Worker nodes execute the tasks assigned by managers.
+
+They receive instructions from managers and run the required containers.
+
+For example, imagine you have three VPS machines:
+
+**Server 1 — Manager**
+
+Cluster management and scheduling
+
+**Server 2**
+
+Worker
+
+API containers
+
+**Server 3**
+
+Worker
+
+API containers
+
+The manager coordinates the cluster, while the workers execute application workloads.
+
+For production, you would generally use three or more manager nodes to provide manager availability if one machine fails.
+
+## **4. Important Docker Swarm concepts**
+
+There are a few concepts worth understanding.
+
+**Cluster**
+
+A collection of Docker hosts participating in a Swarm.
+
+**Node**
+
+An individual machine in the cluster. It can be a manager or worker.
+
+**Service**
+
+A declaration describing how you want a particular application to run.
+
+For example:
+
+- Which Docker image to use.
+- How many replicas to run.
+- Which ports to expose.
+- Which networks to connect to.
+- What resources the containers can consume.
+
+**Task**
+
+The smallest scheduling unit in Docker Swarm. A task represents an instance of a service and runs a container.
+
+For example, if you declare an API service with three replicas, Swarm creates three tasks.
+
+**Overlay network**
+
+A network that allows containers running on different Docker hosts to communicate with each other.
+
+## **5. Let's actually use Docker Swarm**
+
+One of the nice things about Docker Swarm is that it is integrated into Docker Engine. You don't need to install a separate orchestration platform.
+
+Let's walk through a small example.
+
+### **Step 1: Initialize a Swarm**
+
+On your first server:
+
+```
+docker swarm init
+```
+
+This machine becomes the manager.
+
+Docker will output a command similar to:
+
+```
+docker swarm join \
+  --token SWMTKN-1-xxxxx \
+  192.168.1.10:2377
+```
+
+You execute this command on other servers to join them to the cluster.
+
+### **Step 2: Create a service**
+
+Let's deploy an Nginx service:
+
+```
+docker service create \
+  --name nginx \
+  --replicas 3 \
+  --publish 80:80 \
+  nginx:latest
+```
+
+Notice something interesting:
+
+We're not using `docker run`.
+
+We're using `docker service create`.
+
+This tells Swarm to create a service with three replicas.
+
+Swarm decides where those three containers should run.
+
+### **Step 3: Inspect the service**
+
+```
+docker service ls
+```
+
+Example output:
+
+```
+ID       NAME    MODE        REPLICAS
+abc123   nginx   replicated  3/3
+```
+
+You can inspect individual tasks:
+
+```
+docker service ps nginx
+```
+
+This shows which nodes are running the containers.
+
+### **Step 4: Scale the service**
+
+Suppose you need five API instances instead of three.
+
+```
+docker service scale nginx=5
+```
+
+Docker Swarm schedules the additional tasks automatically.
+
+You don't need to manually connect to individual servers and run containers.
+
+### **Step 5: Update the service**
+
+Suppose you want to deploy a newer Nginx version:
+
+```
+docker service update \
+  --image nginx:1.28 \
+  nginx
+```
+
+Swarm can update replicas gradually instead of replacing all containers simultaneously.
+
+You can configure the update behavior, including parallelism and delay.
+
+### **Step 6: Remove the service**
+
+```
+docker service rm nginx
+```
+
+This removes the service and its associated tasks.
+
+## **6. Docker Swarm vs Docker Compose**
+
+This is particularly important because you've been using Docker Compose to deploy your Go and Next.js projects.
+
+They solve different problems.
+
+| Feature              | Docker Compose                        | Docker Swarm             |
+| -------------------- | ------------------------------------- | ------------------------ |
+| Container management | Yes                                   | Yes                      |
+| Multiple services    | Yes                                   | Yes                      |
+| Multiple replicas    | Limited/manual                        | Built-in                 |
+| Multiple machines    | No native orchestration               | Yes                      |
+| Automatic scheduling | No                                    | Yes                      |
+| Self-healing         | Limited to container restart policies | Service reconciliation   |
+| Rolling updates      | No built-in orchestration             | Yes                      |
+| Load balancing       | Not built in                          | Built-in service routing |
+| Configuration        | YAML                                  | YAML / CLI               |
+
+Interestingly, Docker Swarm can use a Compose-style YAML file for deploying applications.
+
+For example:
+
+```
+services:
+  api:
+    image: my-go-api:latest
+
+    ports:
+      - "8080:8080"
+
+    deploy:
+      replicas: 3
+
+      restart_policy:
+        condition: on-failure
+
+      update_config:
+        parallelism: 1
+        delay: 10s
+
+volumes:
+  postgres_data:
+```
+
+You can deploy this stack using:
+
+```
+docker stack deploy -c compose.yaml myapp
+```
+
+Notice that `deploy` contains Swarm-specific configuration.
+
+Also, not every Docker Compose feature behaves identically when deployed as a Swarm stack.
+
+## **7. Docker Swarm vs Kubernetes**
+
+You will probably encounter Kubernetes when studying backend engineering and DevOps.
+
+Both are container orchestration platforms, but they have different philosophies and ecosystems.
+
+[Docker Swarm: The Simplest Container Orchestrator](https://images.openai.com/static-rsc-4/wvZWEnA2TqEJbEO_y0AxzWJQKY6Al9JpVhFQPBgsvPz8ipuKk-PxozT26_52YfJQsbH4luFUUVQUk8fTkk3gXghelwzy4Re_GCEmsMxXBeKDtByWHr0ubMOPugp_mHezsi44y8RJa8IfKEvJSVXvSQXLo8ltKB6ayM01RMh4jGE?purpose=inline)
+
+**Docker Swarm**
+
+- Built into Docker Engine.
+- Relatively simple.
+- Easier to get started with.
+- Smaller ecosystem.
+
+[В Kubernetes 1.7 улучшили безопасность, работу со stateful-приложениями и расширяемость — Новости (nixp.ru)](https://images.openai.com/static-rsc-4/9KCwC0nm_8OaEVBdMAHk5XnC5ri01y18ERWGHf7UADJAnPJu-0AmpyOuXsvq4j3gj8so6CwymhYFOXmErHSXj0F0TJfdirIiUi93gWFzTmnfgFpepXdJVTmGw2A0fGgR03MaW4KXtZEYawE1YlEAle-DvCkxcEvIeenfFQ_0XEQ?purpose=inline)
+
+**Kubernetes**
+
+- Independent orchestration platform.
+- More extensive architecture.
+- Rich ecosystem.
+- Widely adopted in large-scale infrastructure.
+
+| Feature             | Docker Swarm      | Kubernetes    |
+| ------------------- | ----------------- | ------------- |
+| Learning curve      | Lower             | Higher        |
+| Setup complexity    | Relatively simple | More involved |
+| Scaling             | Yes               | Yes           |
+| Self-healing        | Yes               | Yes           |
+| Rolling deployments | Yes               | Yes           |
+| Ecosystem           | Smaller           | Much larger   |
+| Enterprise adoption | Less common       | Very common   |
+
+Kubernetes has become the dominant general-purpose container orchestration platform in many production environments.
+
+Docker Swarm is still useful, particularly for smaller clusters and relatively straightforward deployments.
+
+## **8. When should you learn Docker Swarm?**
+
+Considering your current experience with Docker Compose, PostgreSQL, Go APIs, and deploying Next.js applications to VPS servers, I'd approach it this way:
+
+1. **Master Docker and Docker Compose first.** Understand images, containers, networks, volumes, health checks, and multi-stage builds.
+2. **Understand container orchestration concepts.** Learn scheduling, replicas, service discovery, load balancing, and desired state.
+3. **Experiment with Docker Swarm.** Create a small cluster using multiple Linux VMs.
+4. **Learn Kubernetes afterward.** Its concepts will become much easier to understand once you know what orchestration actually solves.
+
+One important distinction: You don't need Docker Swarm just because you want to run multiple containers. Docker Compose is perfectly sufficient for many single-server applications.
+
+**My recommendation:** Learn the concepts behind Docker Swarm, but prioritize Kubernetes if your longer-term goal is to become a backend engineer who can also handle production infrastructure.
+
+The most valuable thing to understand is not the Swarm CLI itself, but the architectural problem it solves: **how to reliably operate distributed applications consisting of many containers across multiple machines.**

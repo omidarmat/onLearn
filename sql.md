@@ -200,6 +200,33 @@
     - [Test Helpers](#test-helpers)
     - [Post-test cleanups](#post-test-cleanups)
 - [Backup and restore](#backup-and-restore)
+- [**1. Understand what needs to be backed up**](#1-understand-what-needs-to-be-backed-up)
+- [**2. Identify your PostgreSQL Docker configuration**](#2-identify-your-postgresql-docker-configuration)
+- [**3. Create a complete logical backup using pg_dumpall**](#3-create-a-complete-logical-backup-using-pg_dumpall)
+  - [**3.1. Create a backup directory**](#31-create-a-backup-directory)
+  - [**3.2. Execute pg_dumpall**](#32-execute-pg_dumpall)
+  - [**3.3. Verify the backup**](#33-verify-the-backup)
+- [**4. Transfer the backup somewhere outside your server**](#4-transfer-the-backup-somewhere-outside-your-server)
+  - [**Option A: Download the backup to your local computer**](#option-a-download-the-backup-to-your-local-computer)
+  - [**Option B: Use rsync**](#option-b-use-rsync)
+  - [**Option C: Use object storage**](#option-c-use-object-storage)
+- [**5. How to restore the complete database on a new server**](#5-how-to-restore-the-complete-database-on-a-new-server)
+  - [**5.1. Install Docker and Docker Compose**](#51-install-docker-and-docker-compose)
+  - [**5.2. Create a new PostgreSQL container**](#52-create-a-new-postgresql-container)
+  - [**5.3. Transfer your backup to the new server**](#53-transfer-your-backup-to-the-new-server)
+  - [**5.4. Restore the backup**](#54-restore-the-backup)
+  - [**5.5. Verify the restored cluster**](#55-verify-the-restored-cluster)
+- [**6. Additional protection: Create a physical backup of PostgreSQL**](#6-additional-protection-create-a-physical-backup-of-postgresql)
+  - [**6.1. Identify the Docker volume**](#61-identify-the-docker-volume)
+  - [**6.2. Stop PostgreSQL**](#62-stop-postgresql)
+  - [**6.3. Archive the Docker volume**](#63-archive-the-docker-volume)
+  - [**6.4. Start PostgreSQL again**](#64-start-postgresql-again)
+  - [**Important considerations about physical backups**](#important-considerations-about-physical-backups)
+- [**7. What about PostgreSQL configuration and extensions?**](#7-what-about-postgresql-configuration-and-extensions)
+- [**8. Automate your backups**](#8-automate-your-backups)
+  - [**Schedule it using cron**](#schedule-it-using-cron)
+- [**9. My recommended backup strategy for your application**](#9-my-recommended-backup-strategy-for-your-application)
+- [**10. One final recommendation: Actually test your restoration**](#10-one-final-recommendation-actually-test-your-restoration)
 
 # Basics of SQL
 
@@ -5652,22 +5679,786 @@ You can now safely run parallel tests with no worry.
 
 # Backup and restore
 
-In a back-end application that uses Postgresql and deployed using a Docker compose setup, you can get a backup of your Postgresql container by getting into the database container:
+For your deployed Node.js + PostgreSQL application, I recommend implementing a **two-layer backup strategy**:
+
+1. **Logical backup (essential):** Export the entire PostgreSQL cluster, including all databases, schemas, tables, data, indexes, constraints, sequences, users, roles, permissions, and other database objects.
+2. **Physical backup (additional protection):** Create an archive of PostgreSQL's actual data directory, preserving the underlying database files and PostgreSQL cluster state.
+
+The first backup is what I would rely on for most disaster-recovery scenarios. The second gives you an additional recovery option if you ever need to preserve the database's physical state.
+
+Importantly, your backup files should be stored somewhere other than your cloud server. If the server's disk or the entire server disappears, a backup stored on that same server disappears with it.
+
+Let's go through the process, including how to restore everything on a completely new server.
+
+# **1. Understand what needs to be backed up**
+
+First, let's distinguish between a PostgreSQL database and a PostgreSQL cluster.
+
+A PostgreSQL cluster is the complete database instance managed by a PostgreSQL server process. It can contain multiple databases.
+
+For example:
 
 ```
-docker compose exec -T postgres \
-  pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -F c \
-  > "backup_$(date +%Y%m%d_%H%M%S).dump"
+PostgreSQL Cluster
+│
+├── Global objects
+│   ├── Roles
+│   ├── Users
+│   ├── Role memberships
+│   └── Tablespaces
+│
+├── Database: my_app
+│   ├── Schemas
+│   │   ├── public
+│   │   └── custom_schema
+│   │
+│   ├── Tables
+│   ├── Indexes
+│   ├── Sequences
+│   ├── Constraints
+│   ├── Views
+│   ├── Functions
+│   └── Triggers
+│
+├── Database: another_database
+│
+└── Database: postgres
 ```
 
-- `-F c` is the custom compressed format, which restores faster and supports selective restore.
-- `-T` disables TTY allocation so the redirect works cleanly.
-- Adjust the service name (`postgres`) to match your `docker-compose.yml`.
+If you only back up an individual database using `pg_dump`, you don't automatically back up cluster-wide objects such as roles and tablespaces.
 
-Then to restore the backup file into a clean database:
+For a comprehensive backup, we want to account for both.
+
+PostgreSQL provides several built-in utilities:
+
+| Utility         | Purpose                                                                   |
+| --------------- | ------------------------------------------------------------------------- |
+| `pg_dump`       | Backs up an individual database                                           |
+| `pg_dumpall`    | Backs up all databases and cluster-wide objects                           |
+| `pg_restore`    | Restores backups created in custom, directory, or tar format by `pg_dump` |
+| `psql`          | Executes SQL scripts, including `pg_dumpall` output                       |
+| `pg_basebackup` | Creates a physical backup of a running PostgreSQL cluster                 |
+
+For your immediate requirement, `pg_dumpall` is an excellent starting point.
+
+# **2. Identify your PostgreSQL Docker configuration**
+
+SSH into your remote server:
 
 ```
-cat backup_20260617_120000.dump | \
-docker compose exec -T postgres \
-pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists
+ssh ubuntu@YOUR_SERVER_IP
 ```
+
+Navigate to the directory containing your Docker Compose file:
+
+```
+cd /path/to/your/project
+```
+
+Check your running containers:
+
+```
+docker compose ps
+```
+
+You should see something similar to:
+
+```
+NAME              IMAGE         STATUS
+my-project-db-1   postgres:18   Up
+my-project-api-1  my-api        Up
+```
+
+In the Compose configuration we've discussed previously, your PostgreSQL service was named `db`.
+
+Check its configuration:
+
+```
+docker compose config
+```
+
+You should identify:
+
+- PostgreSQL service name.
+- PostgreSQL image and version.
+- Database name.
+- Database username.
+- Database volume.
+- PostgreSQL data directory.
+
+You can also inspect the running container:
+
+```
+docker compose exec db sh
+```
+
+Inside the container:
+
+```
+echo "$POSTGRES_USER"
+echo "$POSTGRES_DB"
+echo "$PGDATA"
+```
+
+For the PostgreSQL 18 setup we've discussed, the persistent volume was mounted at:
+
+```
+/var/lib/postgresql
+```
+
+This is important because PostgreSQL 18's official Docker image uses a different data-directory layout from older image versions.
+
+Don't assume that `/var/lib/postgresql/data` is the correct directory for your PostgreSQL 18 installation.
+
+Exit the container:
+
+```
+exit
+```
+
+# **3. Create a complete logical backup using pg_dumpall**
+
+This is the most important step.
+
+We will execute `pg_dumpall` inside the running PostgreSQL container and save its output on the remote server.
+
+You don't need to install PostgreSQL utilities on your Ubuntu host because the PostgreSQL Docker container already contains them.
+
+### **3.1. Create a backup directory**
+
+On the remote server:
+
+```
+mkdir -p ~/backups/postgres
+chmod 700 ~/backups/postgres
+```
+
+### **3.2. Execute pg_dumpall**
+
+Run:
+
+```
+set -o pipefail
+
+BACKUP_FILE="$HOME/backups/postgres/full-backup-$(date +%Y-%m-%d_%H-%M-%S).sql.gz"
+
+docker compose exec -T db sh -c \
+  'pg_dumpall --username="$POSTGRES_USER"' \
+  | gzip -9 > "$BACKUP_FILE"
+```
+
+Let's understand what's happening.
+
+`docker compose exec -T db`
+
+Executes a command inside your running PostgreSQL container.
+
+The `-T` option disables pseudo-TTY allocation. This is important when redirecting command output into a file or piping it to another command.
+
+`pg_dumpall --username="$POSTGRES_USER"`
+
+Creates a complete SQL dump of the PostgreSQL cluster.
+
+It includes:
+
+- All databases.
+- Database schemas.
+- Tables and their data.
+- Indexes and constraints.
+- Sequences and their values.
+- Views and materialized views.
+- Functions and procedures.
+- Triggers.
+- Database ownership.
+- Roles and users.
+- Role memberships.
+- Privileges and grants.
+- Tablespace definitions.
+- Other supported database objects.
+
+`gzip -9`
+
+Compresses the output to reduce storage requirements.
+
+`set -o pipefail`
+
+Ensures that a failure in `pg_dumpall` is reported even though its output is piped through `gzip`.
+
+Your backup should look something like:
+
+```
+~/backups/postgres/
+    full-backup-2026-12-18_17-30-00.sql.gz
+```
+
+### **3.3. Verify the backup**
+
+Check that the file exists:
+
+```
+ls -lh ~/backups/postgres/
+```
+
+Test its gzip integrity:
+
+```
+gzip -t ~/backups/postgres/full-backup-*.sql.gz
+```
+
+You should receive no output if the file is valid.
+
+You can also inspect its contents without extracting the entire file:
+
+```
+gzip -dc ~/backups/postgres/full-backup-*.sql.gz | head -n 40
+```
+
+You should see SQL statements such as:
+
+```
+--
+-- PostgreSQL database cluster dump
+--
+
+CREATE ROLE ...
+ALTER ROLE ...
+CREATE DATABASE ...
+```
+
+This is a good indication that you're dealing with a cluster-level backup rather than just a single database.
+
+**Important security consideration:** This file can contain password hashes for PostgreSQL roles and sensitive application data. Treat it as a secret. Restrict its permissions and encrypt it before transferring or storing it in external storage.
+
+# **4. Transfer the backup somewhere outside your server**
+
+This is absolutely essential.
+
+Imagine the following situation:
+
+- Your cloud server's disk fails.
+- Your server provider permanently loses the machine.
+- Someone accidentally deletes your server.
+- Your cloud account becomes inaccessible.
+
+If your backup is stored on the same server, it won't help you.
+
+You need an independent copy.
+
+There are several possibilities:
+
+- Your personal computer.
+- Another cloud server.
+- Object storage such as AWS S3, Cloudflare R2, or another S3-compatible service.
+- An encrypted external storage device.
+
+### **Option A: Download the backup to your local computer**
+
+Open a terminal on your local Ubuntu machine, not the remote server.
+
+Execute:
+
+```
+scp ubuntu@YOUR_SERVER_IP:~/backups/postgres/full-backup-2026-12-18_17-30-00.sql.gz ~/Downloads/
+```
+
+Replace the filename with your actual backup filename.
+
+Now you have a copy independent of the cloud server.
+
+### **Option B: Use rsync**
+
+If you want to synchronize backups regularly:
+
+```
+rsync -avz \
+  ubuntu@YOUR_SERVER_IP:~/backups/postgres/ \
+  ~/Backups/my-project/postgres/
+```
+
+This is particularly useful when you eventually automate backups.
+
+### **Option C: Use object storage**
+
+For a production application, I would eventually automate uploads to independent object storage.
+
+For example, with an S3-compatible service, you can use the AWS CLI:
+
+```
+aws s3 cp "$BACKUP_FILE" \
+  s3://my-backup-bucket/postgres/
+```
+
+You would configure the CLI credentials securely on your server.
+
+For additional protection, consider:
+
+- Server-side encryption.
+- Bucket versioning.
+- Restricted credentials.
+- Retention policies.
+- A separate account or access credentials for backups.
+
+# **5. How to restore the complete database on a new server**
+
+Now let's consider the important scenario: your original cloud server is completely gone.
+
+You have a new Ubuntu server and your backup file.
+
+The goal is to reconstruct your PostgreSQL cluster.
+
+### **5.1. Install Docker and Docker Compose**
+
+Install Docker Engine and its Compose plugin on your new server.
+
+Official installation instructions:
+
+[Docker Engine installation for Ubuntu](https://docs.docker.com/engine/install/ubuntu/?utm_source=chatgpt.com)
+
+### **5.2. Create a new PostgreSQL container**
+
+For restoration, I recommend initially using the same PostgreSQL major version as your original installation.
+
+For example, if the original server used:
+
+```
+services:
+  db:
+    image: postgres:18
+```
+
+Use PostgreSQL 18 on the new server as well.
+
+There is one important detail when restoring a `pg_dumpall` backup.
+
+The dump contains `CREATE ROLE` and `CREATE DATABASE` statements. A freshly initialized PostgreSQL container already has an initial superuser role and a `postgres` database.
+
+If those names collide with objects in your backup, restoration can fail.
+
+A clean solution is to initialize the new container with a temporary administrative user that doesn't exist in the original backup.
+
+For example:
+
+```
+services:
+  db:
+    image: postgres:18
+    restart: always
+    environment:
+      POSTGRES_USER: restore_admin
+      POSTGRES_PASSWORD: "YOUR_STRONG_TEMPORARY_PASSWORD"
+      POSTGRES_DB: postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql
+
+volumes:
+  postgres_data:
+```
+
+Notice that we're using `/var/lib/postgresql`, consistent with the PostgreSQL 18 Docker image layout.
+
+Start PostgreSQL:
+
+```
+docker compose up -d db
+```
+
+Wait until it becomes healthy:
+
+```
+docker compose ps
+```
+
+### **5.3. Transfer your backup to the new server**
+
+From your local computer:
+
+```
+scp ~/Downloads/full-backup-2026-12-18_17-30-00.sql.gz \
+  ubuntu@NEW_SERVER_IP:~/
+```
+
+### **5.4. Restore the backup**
+
+SSH into the new server:
+
+```
+ssh ubuntu@NEW_SERVER_IP
+```
+
+Then execute:
+
+```
+gunzip -c ~/full-backup-2026-12-18_17-30-00.sql.gz \
+  | docker compose exec -T db \
+      psql -U restore_admin -d template1 -v ON_ERROR_STOP=1
+```
+
+This command:
+
+1. Decompresses your backup.
+2. Pipes its SQL statements into PostgreSQL.
+3. Connects using the temporary superuser.
+4. Executes the SQL statements.
+5. Stops if an SQL error occurs.
+
+We connect to `template1` because the dump itself contains the original `postgres` database, and we don't want to be connected to that database when PostgreSQL tries to recreate it.
+
+The dump will recreate the original roles, databases, schemas, tables, data, and permissions.
+
+Restoration complete
+
+### **5.5. Verify the restored cluster**
+
+Connect to PostgreSQL:
+
+```
+docker compose exec db \
+  psql -U restore_admin -d postgres
+```
+
+List databases:
+
+```
+\l
+```
+
+List roles:
+
+```
+\du
+```
+
+Connect to your application database:
+
+```
+\c users_db
+```
+
+List schemas:
+
+```
+\dn
+```
+
+List tables:
+
+```
+\dt *.*
+```
+
+Check some records:
+
+```
+SELECT COUNT(*) FROM users;
+```
+
+Naturally, replace `users` with one of your actual tables.
+
+Once you've verified everything, you can configure your Node.js backend to use the restored database.
+
+**One important detail:** Your restored application roles and passwords are the original ones. Your new Docker container's `restore_admin` is an additional administrative account. Keep it secure, and configure your application's `DATABASE_URL` using the restored application's actual database credentials.
+
+# **6. Additional protection: Create a physical backup of PostgreSQL**
+
+So far, we've created a logical backup.
+
+There is another approach that is worth understanding: backing up PostgreSQL's actual data directory.
+
+Remember your Docker Compose volume:
+
+```
+volumes:
+  - data:/var/lib/postgresql
+```
+
+This volume contains PostgreSQL's physical database files.
+
+Instead of exporting SQL statements, we can archive the files themselves.
+
+This is useful because it preserves the underlying PostgreSQL cluster, rather than reconstructing it from SQL.
+
+### **6.1. Identify the Docker volume**
+
+First, find your PostgreSQL container ID:
+
+```
+CONTAINER_ID=$(docker compose ps -q db)
+```
+
+Inspect its mounted volumes:
+
+```
+docker inspect "$CONTAINER_ID" \
+  --format '{{range .Mounts}}{{println .Name .Source .Destination}}{{end}}'
+```
+
+Example:
+
+```
+myproject_data /var/lib/docker/volumes/myproject_data/_data /var/lib/postgresql
+```
+
+The actual Docker volume name is `myproject_data` in this example.
+
+### **6.2. Stop PostgreSQL**
+
+For a consistent physical backup, PostgreSQL must be shut down cleanly.
+
+Ideally, stop your backend application first to prevent new database requests.
+
+Then:
+
+```
+docker compose stop db
+```
+
+### **6.3. Archive the Docker volume**
+
+Suppose your volume is named `myproject_data`.
+
+Execute:
+
+```
+mkdir -p ~/backups/postgres
+
+docker run --rm \
+  -v myproject_data:/source:ro \
+  -v "$HOME/backups/postgres":/backup \
+  alpine \
+  tar -czf /backup/postgres-physical-backup.tar.gz -C /source .
+```
+
+This creates:
+
+```
+~/backups/postgres/postgres-physical-backup.tar.gz
+```
+
+It contains the contents of your PostgreSQL data directory.
+
+### **6.4. Start PostgreSQL again**
+
+```
+docker compose start db
+```
+
+Start your backend application again if you stopped it.
+
+### **Important considerations about physical backups**
+
+Physical backups are more tightly coupled to the PostgreSQL installation.
+
+You should preserve:
+
+- PostgreSQL major version.
+- Compatible architecture and environment.
+- Required extensions and their versions.
+- PostgreSQL configuration files.
+- Tablespace locations.
+- Relevant filesystem permissions.
+
+A physical data-directory archive is not a substitute for a properly managed PostgreSQL physical backup strategy using `pg_basebackup` and WAL archiving.
+
+Also, if your PostgreSQL configuration or tablespaces live outside the archived volume, you need to back those up separately.
+
+For your current needs, I would prioritize logical backups and treat this physical archive as an additional safeguard.
+
+# **7. What about PostgreSQL configuration and extensions?**
+
+There is an important distinction between backing up a database and backing up the entire PostgreSQL installation.
+
+`pg_dumpall` covers database-level and cluster-level objects, but it does not preserve absolutely everything about the PostgreSQL server.
+
+For example:
+
+| Component                               | Included in pg_dumpall? |
+| --------------------------------------- | ----------------------- |
+| Database schemas                        | Yes                     |
+| Table data                              | Yes                     |
+| Indexes and constraints                 | Yes                     |
+| Users and roles                         | Yes                     |
+| Permissions                             | Yes                     |
+| Role memberships                        | Yes                     |
+| Tablespace definitions                  | Yes                     |
+| PostgreSQL configuration files          | No                      |
+| Installed extension binaries            | No                      |
+| Docker Compose configuration            | No                      |
+| `.env` files                            | No                      |
+| Operating system configuration          | No                      |
+| External tablespace filesystem contents | No                      |
+
+I recommend maintaining a separate backup of your deployment configuration.
+
+For example:
+
+```
+project-backup/
+│
+├── postgres/
+│   ├── full-backup.sql.gz
+│   └── physical-backup.tar.gz
+│
+├── deployment/
+│   ├── docker-compose.yml
+│   ├── Dockerfile
+│   ├── nginx.conf
+│   └── postgresql.conf
+│
+└── documentation/
+    └── restoration-instructions.md
+```
+
+Don't forget to preserve your `.env` file and other secrets securely. Don't put them in a public Git repository.
+
+If you use extensions such as PostGIS, `pgcrypto`, or `uuid-ossp`, ensure that the required extension packages are installed on the new PostgreSQL server before restoring databases that depend on them.
+
+# **8. Automate your backups**
+
+You probably don't want to SSH into your server and manually run `pg_dumpall` every time.
+
+A simple solution is to create a Bash script and schedule it with Linux cron.
+
+For example, create:
+
+```
+scripts/backup-postgres.sh
+```
+
+With the following contents:
+
+```
+
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+PROJECT_DIR="/home/ubuntu/my-project"
+BACKUP_DIR="/home/ubuntu/backups/postgres"
+
+TIMESTAMP=$(date +%Y-%m-%d_%H-%M-%S)
+BACKUP_FILE="$BACKUP_DIR/full-backup-$TIMESTAMP.sql.gz"
+
+mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
+
+cd "$PROJECT_DIR"
+
+echo "Starting PostgreSQL backup..."
+
+docker compose exec -T db sh -c \
+  'pg_dumpall --username="$POSTGRES_USER"' \
+  | gzip -9 > "$BACKUP_FILE"
+
+gzip -t "$BACKUP_FILE"
+
+chmod 600 "$BACKUP_FILE"
+
+echo "Backup completed: $BACKUP_FILE"
+
+# Remove local backups older than 14 days.
+find "$BACKUP_DIR" \
+  -type f \
+  -name "full-backup-*.sql.gz" \
+  -mtime +14 \
+  -delete
+
+```
+
+Make it executable:
+
+```
+chmod +x scripts/backup-postgres.sh
+```
+
+Test it:
+
+```
+./scripts/backup-postgres.sh
+```
+
+### **Schedule it using cron**
+
+Open your crontab:
+
+```
+crontab -e
+```
+
+Add:
+
+```
+0 3 * * * /home/ubuntu/my-project/scripts/backup-postgres.sh >> /home/ubuntu/backups/postgres/backup.log 2>&1
+```
+
+This runs the backup every day at 03:00.
+
+However, this script only keeps local backups. For genuine disaster recovery, extend it to upload each successful backup to independent storage.
+
+Also, monitor backup failures. A scheduled backup that silently stops working is not a reliable backup strategy.
+
+# **9. My recommended backup strategy for your application**
+
+Here's how I would organize this for a real production application.
+
+**Backup architecture**
+
+**Remote cloud server**
+
+Node.js + Docker Compose + PostgreSQL
+
+Scheduled backup
+
+**Logical backup**
+
+pg_dumpall + gzip
+
+**Physical backup**
+
+Data directory archive / base backup
+
+**Independent backup storage**
+
+Object storage / another server / offline storage
+
+**Disaster recovery**
+
+Deploy PostgreSQL on a new server, restore the backup, reconnect the application.
+
+My suggested starting configuration:
+
+| Backup property          | Recommendation             |
+| ------------------------ | -------------------------- |
+| Logical backup frequency | Daily                      |
+| Local retention          | 7–14 days                  |
+| Off-site retention       | 30–90 days                 |
+| Storage                  | Independent object storage |
+| Encryption               | Yes                        |
+| Backup verification      | Every backup               |
+| Restoration test         | Monthly                    |
+
+One additional consideration: daily backups mean you could lose up to 24 hours of database changes if a disaster happens just before the next backup.
+
+If your application becomes business-critical and you need to minimize that potential data loss, investigate PostgreSQL **WAL archiving and Point-in-Time Recovery (PITR)**. With a base backup and continuous WAL archiving, you can recover the database to a specific point in time, rather than only to the time of your last daily backup.
+
+Documentation: [PostgreSQL: Continuous Archiving and Point-in-Time Recovery](https://www.postgresql.org/docs/current/continuous-archiving.html?utm_source=chatgpt.com).
+
+# **10. One final recommendation: Actually test your restoration**
+
+This is probably the most important backup principle:
+
+**A backup is not proven to be useful until you've successfully restored it.**
+
+I would periodically:
+
+1. Provision a temporary PostgreSQL container or server.
+2. Restore your latest backup.
+3. Verify that all databases and roles exist.
+4. Verify that your application's tables and records exist.
+5. Start your Node.js backend against the restored database.
+6. Test a few important API endpoints.
+
+This helps catch problems such as missing extensions, incorrect permissions, incompatible PostgreSQL versions, and incomplete backups.
+
+**My recommendation for your current setup:** Start with the `pg_dumpall` method in section 3, transfer the resulting `.sql.gz` file to your own computer, and perform one complete restoration test. Then automate daily backups and off-site uploads.
+
+That gives you a practical disaster-recovery foundation without introducing unnecessary infrastructure complexity.
