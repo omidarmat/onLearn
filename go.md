@@ -14,7 +14,7 @@ A channel is a communication mechanism that allows goroutines to exchange data.
 
 For example:
 
-```
+```go
 ch := make(chan string)
 ```
 
@@ -22,19 +22,19 @@ This creates a channel that can carry strings.
 
 You can send data into a channel using the `<-` operator:
 
-```
+```go
 ch <- "Hello"
 ```
 
 And receive data from it:
 
-```
+```go
 message := <-ch
 ```
 
 The direction of the arrow matters:
 
-```
+```go
 ch <- message  // Send message into channel
 
 message := <-ch // Receive message from channel
@@ -44,7 +44,7 @@ An important characteristic of channels is that **unbuffered channel operations 
 
 For example:
 
-```
+```go
 ch := make(chan string)
 
 ch <- "Hello"
@@ -54,7 +54,7 @@ This code blocks because nobody is receiving the message.
 
 Similarly:
 
-```
+```go
 message := <-ch
 ```
 
@@ -68,13 +68,13 @@ A `select` statement lets a goroutine wait for multiple channel operations simul
 
 Consider:
 
-```
+```go
 select {
-case message := <-messages:
-    fmt.Println(message)
+    case message := <-messages:
+        fmt.Println(message)
 
-case err := <-errors:
-    fmt.Println(err)
+    case err := <-errors:
+        fmt.Println(err)
 }
 ```
 
@@ -89,25 +89,25 @@ There are two possible outcomes:
 
 **Scenario A: A message arrives first.**
 
-```
+```go
 message := <-messages
 ```
 
 The first case becomes ready, so Go executes:
 
-```
+```go
 fmt.Println(message)
 ```
 
 **Scenario B: An error arrives first.**
 
-```
+```go
 err := <-errors
 ```
 
 The second case becomes ready, so Go executes:
 
-```
+```go
 fmt.Println(err)
 ```
 
@@ -123,7 +123,7 @@ This is essentially what `select` is designed for: waiting for multiple possible
 
 Now let's revisit your code:
 
-```
+```go
 select {
 case err := <-serverErrors:
     return err
@@ -137,7 +137,7 @@ There are two things happening here.
 
 ### **First case: Server error**
 
-```
+```go
 case err := <-serverErrors:
     return err
 ```
@@ -146,7 +146,7 @@ Your application is waiting to receive an error from the `serverErrors` channel.
 
 If another goroutine sends an error into that channel:
 
-```
+```go
 serverErrors <- err
 ```
 
@@ -154,7 +154,7 @@ The first case becomes ready.
 
 Go receives the error, assigns it to `err`, and executes:
 
-```
+```go
 return err
 ```
 
@@ -162,7 +162,7 @@ This means the function returns the server error.
 
 ### **Second case: Context cancellation**
 
-```
+```go
 case <-ctx.Done():
     log.Println("Shutting down server...")
 ```
@@ -173,7 +173,7 @@ In Go, a context provides a mechanism for communicating cancellation signals acr
 
 Calling:
 
-```
+```go
 cancel()
 ```
 
@@ -181,7 +181,7 @@ on a cancellable context closes its `Done()` channel.
 
 Therefore:
 
-```
+```go
 <-ctx.Done()
 ```
 
@@ -215,7 +215,7 @@ This is a very common pattern in production Go applications.
 
 Suppose both channels are ready:
 
-```
+```go
 select {
 case err := <-serverErrors:
     return err
@@ -229,7 +229,7 @@ Go doesn't guarantee that the first case will execute just because it appears fi
 
 Instead, if multiple cases are ready, Go selects one pseudo-randomly.
 
-This is important because `select` is not equivalent to an `if/else if` statement.
+This is important because `select` is not equivalent to an `if/else` statement.
 
 ## **5. The&#x20;**`default`**&#x20;case**
 
@@ -237,7 +237,7 @@ There is another interesting feature of `select`: the `default` case.
 
 Consider:
 
-```
+```go
 select {
 case message := <-messages:
     fmt.Println(message)
@@ -292,7 +292,7 @@ This is ordinary conditional branching. It checks the value of `pgErr.Constraint
 
 Your first example:
 
-```
+```go
 select {
 case err := <-serverErrors:
     return err
@@ -308,7 +308,7 @@ This is concurrent communication. It waits for one of several channel operations
 
 You'll frequently encounter this pattern in Go:
 
-```
+```go
 for {
     select {
     case message := <-messages:
