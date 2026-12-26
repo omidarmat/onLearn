@@ -904,3 +904,255 @@ Given that you're already learning Go REST API development with Gin, `pgx` and P
 One final professional consideration: both Asynq and River should be treated as _at-least-once_ job processing systems. A job may execute more than once, so design important handlers to be idempotent. For example, sending a payment or issuing a refund should not happen twice just because a worker crashed and the job was retried.
 
 **The key takeaway:** Go doesn't have one built-in equivalent to BullMQ. Instead, you choose between lightweight scheduling, cron-based scheduling and a full-fledged distributed job queue depending on your application's requirements.
+
+# Modular programming in Go
+
+Go provides a mechanism for controlling the visibility and accessibility of variables, functions, structs, methods, and other identifiers.
+
+In fact, **Go has a built-in visibility mechanism based on capitalization** rather than access modifiers such as `public`, `private`, and `protected` in languages like Java, C#, or PHP.
+
+This is one of Go's important language design decisions: it keeps visibility rules simple and avoids introducing unnecessary keywords.
+
+## **1. Exported vs. unexported identifiers**
+
+Go uses the first letter of an identifier to determine whether it is accessible outside its package.
+
+| Identifier       | Visibility                   |
+| ---------------- | ---------------------------- |
+| `Calculate()`    | Exported (public)            |
+| `calculate()`    | Unexported (package-private) |
+| `User`           | Exported                     |
+| `user`           | Unexported                   |
+| `MaxConnections` | Exported                     |
+| `maxConnections` | Unexported                   |
+
+The rules are:
+
+- An identifier starting with an uppercase letter is **exported** and accessible from other packages.
+- An identifier starting with a lowercase letter is **unexported** and accessible only within its own package.
+
+Let's see how this works in practice.
+
+## **2. Practical example**
+
+Imagine you are developing a package named `x` that provides some helper functions.
+
+Your project structure:
+
+```plaintext
+myproject/
+├── go.mod
+├── main.go
+└── x/
+    └── helpers.go
+```
+
+**x/helpers.go**
+
+```go
+package x
+
+// Exported function
+func Calculate(a, b int) int {
+    return add(a, b)
+}
+
+// Unexported function
+func add(a, b int) int {
+    return a + b
+}
+
+// Exported variable
+var MaxConnections = 100
+
+// Unexported variable
+var defaultTimeout = 30
+```
+
+Now, in your `main.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "myproject/x"
+)
+
+func main() {
+    result := x.Calculate(10, 20)
+    fmt.Println(result) // 30
+
+    fmt.Println(x.MaxConnections) // 100
+
+    // These will cause compilation errors:
+    // x.add(10, 20)
+    // fmt.Println(x.defaultTimeout)
+}
+```
+
+As you can see:
+
+- `Calculate` is accessible outside package `x`.
+- `add` is accessible only inside package `x`.
+- `MaxConnections` is accessible outside package `x`.
+- `defaultTimeout` is accessible only inside package `x`.
+
+Notice that `Calculate` can call `add` because both functions belong to the same package.
+
+## **3. Controlling struct fields and methods**
+
+This is particularly interesting because Go also allows you to control the visibility of individual struct fields and methods.
+
+Consider this example:
+
+**x/user.go**
+
+```go
+package x
+
+type User struct {
+    ID       int
+    Username string
+
+    password string
+}
+
+// Exported method
+func (u *User) SetPassword(password string) {
+    u.password = password
+}
+
+// Unexported method
+func (u *User) validatePassword() bool {
+    return len(u.password) >= 8
+}
+```
+
+Now, from another package:
+
+```go
+package main
+
+import (
+    "fmt"
+    "myproject/x"
+)
+
+func main() {
+    user := x.User{
+        ID:       1,
+        Username: "omid",
+    }
+
+    user.SetPassword("12345678")
+
+    fmt.Println(user.ID)       // Works
+    fmt.Println(user.Username) // Works
+
+    // These are inaccessible:
+    // fmt.Println(user.password)
+    // user.validatePassword()
+}
+```
+
+There are a few important things to understand here:
+
+1. The `User` struct itself is exported, so other packages can create instances of it.
+2. `ID` and `Username` are exported fields.
+3. `password` is an unexported field.
+4. `SetPassword()` is an exported method.
+5. `validatePassword()` is an unexported method.
+
+Notice that `SetPassword()` can access `password` because it belongs to the same package.
+
+This allows you to expose a struct while keeping some of its internal implementation details hidden.
+
+## **4. An important distinction: Go's encapsulation is package-based**
+
+This is probably the most important conceptual difference compared to languages like Java and C#.
+
+In Java, for example, you can have private methods and fields that are accessible only within their respective classes.
+
+Go doesn't provide that same class-level visibility mechanism.
+
+**In Go, unexported identifiers are accessible throughout their entire package, not just within the struct or file where they are declared.**
+
+For example, suppose you have:
+
+```plaintext
+x/
+├── user.go
+├── auth.go
+└── helpers.go
+```
+
+All three files belong to package `x`.
+
+Consequently:
+
+- `auth.go` can access the unexported `password` field of `User`.
+- `helpers.go` can call the unexported `validatePassword()` method.
+- `user.go` can access unexported variables declared in `auth.go`.
+
+The package, rather than the individual struct or source file, is the encapsulation boundary.
+
+This is also why Go encourages developers to organize packages around functionality and responsibilities.
+
+## **5. What about constructors?**
+
+You might wonder how you can initialize structs with private fields from outside their package.
+
+A common Go convention is to provide an exported constructor function.
+
+For example:
+
+```go
+package x
+
+type User struct {
+    username string
+    password string
+}
+
+func NewUser(username, password string) *User {
+    return &User{
+        username: username,
+        password: password,
+    }
+}
+
+func (u *User) Username() string {
+    return u.username
+}
+```
+
+Other packages can create users like this:
+
+```go
+user := x.NewUser("omid", "12345678")
+
+fmt.Println(user.Username())
+```
+
+They cannot directly modify `username` or `password`, but they can use the functionality exposed by your package.
+
+This is a common way to implement encapsulation and protect internal state in Go.
+
+## **6. Summary: Go visibility rules**
+
+| Element         | Uppercase | Lowercase  |
+| --------------- | --------- | ---------- |
+| Functions       | Exported  | Unexported |
+| Variables       | Exported  | Unexported |
+| Constants       | Exported  | Unexported |
+| Structs (types) | Exported  | Unexported |
+| Struct fields   | Exported  | Unexported |
+| Struct methods  | Exported  | Unexported |
+| Interfaces      | Exported  | Unexported |
+
+One final detail: Go's rule technically applies to Unicode uppercase letters, not just English A–Z.
+
+For the official definition, see the [Go Language Specification – Exported identifiers](https://go.dev/ref/spec?utm_source=chatgpt.com).
+
+**My recommendation:** As you start building larger Go applications (particularly your Gin + PostgreSQL APIs), pay attention to package boundaries. Keep implementation details unexported by default, and export only the functions, types, methods, and fields that other packages genuinely need. This will help you create clean, maintainable APIs without exposing unnecessary implementation details.
